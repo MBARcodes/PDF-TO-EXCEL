@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>PDF Table to Excel (Aligned)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.14.305/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+        }
+    </style>
+</head>
+<body>
+    <h2>Extract Aligned Tables from PDF to Excel</h2>
+    <input type="file" id="pdfFile" accept="application/pdf" />
+    <button onclick="extractTables()">Extract & Download Excel</button>
+
+    <script>
+        async function extractTables() {
+            const fileInput = document.getElementById('pdfFile');
+            const file = fileInput.files[0];
+
+            if (!file) {
+                alert("Please select a PDF file.");
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = async function () {
+                const typedarray = new Uint8Array(this.result);
+
+                const pdf = await pdfjsLib.getDocument({ data: typedarray }).promise;
+                let tableData = [];
+
+                for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                    const page = await pdf.getPage(pageNum);
+                    const textContent = await page.getTextContent();
+
+                    const items = textContent.items.map(item => ({
+                        text: item.str.trim(),
+                        x: item.transform[4],
+                        y: item.transform[5]
+                    })).filter(item => item.text.length > 0);
+
+                    // Group by rows using Y positions (tolerance = 2)
+                    let rowsMap = {};
+                    const toleranceY = 2;
+
+                    items.forEach(item => {
+                        const yKey = Object.keys(rowsMap).find(y => Math.abs(y - item.y) < toleranceY);
+                        const rowY = yKey !== undefined ? yKey : item.y;
+                        rowsMap[rowY] = rowsMap[rowY] || [];
+                        rowsMap[rowY].push(item);
+                    });
+
+                    // Sort rows by Y (from top to bottom)
+                    const sortedRows = Object.keys(rowsMap)
+                        .map(y => parseFloat(y))
+                        .sort((a, b) => b - a)
+                        .map(y => rowsMap[y]);
+
+                    // Detect X positions (column anchors)
+                    let xPositions = new Set();
+                    sortedRows.forEach(row => {
+                        row.forEach(item => xPositions.add(item.x));
+                    });
+
+                    let sortedX = Array.from(xPositions).sort((a, b) => a - b);
+
+                    // Merge nearby X positions (tolerance = 10)
+                    const columnAnchors = [];
+                    const toleranceX = 10;
+                    sortedX.forEach(x => {
+                        const existing = columnAnchors.find(cx => Math.abs(cx - x) < toleranceX);
+                        if (!existing) {
+                            columnAnchors.push(x);
+                        }
+                    });
+
+                    // Convert rows to aligned 2D array
+                    sortedRows.forEach(row => {
+                        const line = new Array(columnAnchors.length).fill('');
+                        row.forEach(item => {
+                            const colIndex = columnAnchors.findIndex(cx => Math.abs(cx - item.x) < toleranceX);
+                            if (colIndex !== -1) {
+                                line[colIndex] += (line[colIndex] ? ' ' : '') + item.text;
+                            }
+                        });
+                        tableData.push(line);
+                    });
+                }
+
+                // Convert to worksheet
+                const worksheet = XLSX.utils.aoa_to_sheet(tableData);
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, "AlignedTable");
+
+                XLSX.writeFile(workbook, "aligned_table.xlsx");
+            };
+
+            reader.readAsArrayBuffer(file);
+        }
+    </script>
+</body>
+</html>
